@@ -49,10 +49,12 @@ type homekitSensor struct {
 	ctrl hapclient.Controller
 	set  func(float64)
 
-	sess   *hapclient.Session
-	charID string
-	last   float64
-	ok     bool
+	browser *hapclient.Browser // nil when cfg.Address is fixed
+	sess    *hapclient.Session
+	charID  string
+	last    float64
+	ok      bool
+	lastErr string
 }
 
 func newHomeKitSensor(c HomeKitSensorConfig, set func(float64)) *homekitSensor {
@@ -64,8 +66,8 @@ func newHomeKitSensor(c HomeKitSensorConfig, set func(float64)) *homekitSensor {
 }
 
 func (h *homekitSensor) connect(ctx context.Context) error {
-	if h.cfg.Address == "" {
-		addr, err := hapclient.Discover(ctx, h.acc.ID, 10*time.Second)
+	if h.browser != nil {
+		addr, err := h.browser.Lookup(ctx, h.acc.ID, 10*time.Second)
 		if err != nil {
 			return err
 		}
@@ -115,12 +117,14 @@ func (h *homekitSensor) read(ctx context.Context) (float64, error) {
 func (h *homekitSensor) poll(ctx context.Context) {
 	t, err := h.read(ctx)
 	if err != nil {
-		if h.ok {
+		// Log when the failure starts or changes, not on every poll.
+		if h.ok || err.Error() != h.lastErr {
 			log.Printf("homekit sensor: %v", err)
 		}
-		h.ok = false
+		h.ok, h.lastErr = false, err.Error()
 		return
 	}
+	h.lastErr = ""
 	if !h.ok || math.Abs(t-h.last) >= 0.1 {
 		log.Printf("homekit sensor: %.1f °C", t)
 	}
@@ -129,6 +133,9 @@ func (h *homekitSensor) poll(ctx context.Context) {
 }
 
 func (h *homekitSensor) run(ctx context.Context) {
+	if h.cfg.Address == "" {
+		h.browser = hapclient.NewBrowser(ctx)
+	}
 	h.ok = true // log the first error
 	h.poll(ctx)
 	tk := time.NewTicker(h.cfg.Interval.Duration)
