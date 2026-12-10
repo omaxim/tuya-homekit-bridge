@@ -1,9 +1,11 @@
 // hap-pair adds a dedicated, non-admin controller pairing to a HomeKit
 // accessory that is already in your Home, using your Home's existing admin
 // key (extracted once from an encrypted iPhone backup). The bridge then uses
-// only the new, limited key; the admin key is not needed afterwards.
+// only the new, limited key; the admin key is not needed afterwards unless
+// you pass -keep-admin, which adds it to the output so that the bridge can
+// re-add its pairing by itself when the accessory forgets it.
 //
-//	hap-pair -keys hap-keys.json -id AB:CD:EF:01:23:45 [-addr host:port] [-out sensor.json]
+//	hap-pair -keys hap-keys.json -id AB:CD:EF:01:23:45 [-addr host:port] [-out sensor.json] [-keep-admin]
 //
 // See docs/homepod-sensor.md.
 package main
@@ -39,6 +41,9 @@ type Sensor struct {
 	AccessoryLTPK  string `json:"accessory_ltpk"`
 	ControllerID   string `json:"controller_id"`
 	ControllerSeed string `json:"controller_seed"`
+
+	AdminControllerID   string `json:"admin_controller_id,omitempty"`
+	AdminControllerSeed string `json:"admin_controller_seed,omitempty"`
 }
 
 func die(f string, a ...any) {
@@ -59,6 +64,7 @@ func main() {
 	id := flag.String("id", "", "accessory pairing ID (the mDNS \"id\" TXT value)")
 	addr := flag.String("addr", "", "accessory host:port (default: find via mDNS)")
 	out := flag.String("out", "homekit-sensor.json", "where to write the new limited credentials (mode 0600)")
+	keepAdmin := flag.Bool("keep-admin", false, "also write the admin key, for automatic re-pairing (grants full control of the Home!)")
 	flag.Parse()
 	if *keys == "" || *id == "" {
 		flag.Usage()
@@ -96,12 +102,14 @@ func main() {
 
 	// Find the admin controller key that this accessory accepts.
 	var sess *hapclient.Session
+	var admin hapclient.Controller
 	for _, c := range kf.Controllers {
 		seed, err := hex.DecodeString(c.LTSK)
 		if err != nil || len(seed) != 32 {
 			continue
 		}
-		if s, err := hapclient.Dial(acc, hapclient.Controller{ID: c.ID, Seed: seed}); err == nil {
+		admin = hapclient.Controller{ID: c.ID, Seed: seed}
+		if s, err := hapclient.Dial(acc, admin); err == nil {
 			fmt.Printf("Verified with existing controller %s\n", c.ID)
 			sess = s
 			break
@@ -148,9 +156,17 @@ func main() {
 	}
 	fmt.Printf("New controller %s works, temperature %s °C\n", ctrl.ID, v[0].Value)
 
-	js, _ := json.MarshalIndent(Sensor{acc.ID, hex.EncodeToString(acc.LTPK), ctrl.ID, hex.EncodeToString(seed)}, "", "  ")
+	res := Sensor{AccessoryID: acc.ID, AccessoryLTPK: hex.EncodeToString(acc.LTPK),
+		ControllerID: ctrl.ID, ControllerSeed: hex.EncodeToString(seed)}
+	if *keepAdmin {
+		res.AdminControllerID, res.AdminControllerSeed = admin.ID, hex.EncodeToString(admin.Seed)
+	}
+	js, _ := json.MarshalIndent(res, "", "  ")
 	if err := os.WriteFile(*out, append(js, '\n'), 0600); err != nil {
 		die("%v", err)
 	}
 	fmt.Printf("Saved to %s - you can now delete the keys file and the backup.\n", *out)
+	if *keepAdmin {
+		fmt.Printf("It includes the ADMIN key of your Home: keep it as safe as a house key.\n")
+	}
 }
