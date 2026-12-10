@@ -99,6 +99,10 @@ type tlvSub struct {
 	Signature  []byte `tlv8:"10"`
 }
 
+// ErrNotPaired is returned (wrapped) by Dial when the accessory rejects the
+// controller in pair-verify, i.e. it does not (or no longer) know its key.
+var ErrNotPaired = errors.New("controller not paired")
+
 // Dial connects and performs pair-verify.
 func Dial(acc Accessory, ctrl Controller) (*Session, error) {
 	if len(ctrl.Seed) != ed25519.SeedSize || len(acc.LTPK) != ed25519.PublicKeySize {
@@ -182,8 +186,11 @@ func (s *Session) verify(acc Accessory, ctrl Controller) error {
 		return fmt.Errorf("pair-verify M3: %w", err)
 	}
 	var m4 tlvVerify
-	if err := tlv8.Unmarshal(raw, &m4); err != nil || m4.State != stateM4 || m4.Error != 0 {
-		return fmt.Errorf("pair-verify M4: rejected (error %d) – controller not paired?", m4.Error)
+	if err := tlv8.Unmarshal(raw, &m4); err != nil || m4.State != stateM4 {
+		return errors.New("pair-verify M4: unexpected reply")
+	}
+	if m4.Error != 0 {
+		return fmt.Errorf("pair-verify M4: rejected (error %d): %w", m4.Error, ErrNotPaired)
 	}
 	if s.encKey, err = hkdf.Sha512(shared[:], []byte("Control-Salt"), []byte("Control-Write-Encryption-Key")); err != nil {
 		return err
